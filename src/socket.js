@@ -53,4 +53,5 @@ export function attachSocket(http, origin) {
       room.emit('react', { conversationId: c._id, messageId, userId: s.userId, liked });
     });
   });
+  return io;
 }
