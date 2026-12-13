@@ -46,10 +46,12 @@ admin.post('/posts', async (req, res) => {
   const img = String(req.body?.img || '');
   if (!text && !img) return res.status(400).json({ error: 'Empty post' });
   await col('posts').insertOne({ by: req.body?.by === 'bypro' ? 'bypro' : 'ultraspace', text, likes: [], createdAt: new Date(), ...(img.startsWith('https://i.ibb.co/') && { img }) });
+  req.app.get('io').emit('posts:changed');
   res.json({ ok: true });
 });
 admin.delete('/posts/:id', async (req, res) => {
   if (oid(req.params.id)) await col('posts').deleteOne({ _id: oid(req.params.id) });
+  req.app.get('io').emit('posts:changed');
   res.json({ ok: true });
 });
 admin.post('/upload', express.raw({ type: 'image/*', limit: '8mb' }), async (req, res) => {

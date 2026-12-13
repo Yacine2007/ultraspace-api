@@ -26,6 +26,7 @@ app.use(cors({ origin }));
 app.use(express.json({ limit: '32kb' }));
 app.get('/health', (req, res) => res.json({ ok: true }));
 app.post('/auth/session', rateLimit({ windowMs: 60000, limit: 20 }), createSession);
+app.use('/admin', (req, res, next) => { if (req.method !== 'GET') res.on('finish', () => app.get('io').emit('posts:changed')); next(); });
 app.use('/admin', rateLimit({ windowMs: 60000, limit: 300 }), admin);
 app.use(requireAuth, rateLimit({ windowMs: 60000, limit: 200 }), router, posts);
 app.use((err, req, res, next) => { console.error(err.message); res.status(500).json({ error: 'Server error' }); });

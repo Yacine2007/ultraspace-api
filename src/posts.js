@@ -1,3 +1,4 @@
+import { publicUser } from './auth.js';
 import express, { Router } from 'express';
 import { ObjectId } from 'mongodb';
 import { col } from './db.js';
@@ -29,4 +30,19 @@ export async function uploadImage(buf) {
 posts.post('/upload', express.raw({ type: 'image/*', limit: '8mb' }), async (req, res) => {
   const url = await uploadImage(req.body);
   url ? res.json({ url }) : res.status(502).json({ error: 'Upload failed' });
+});
+
+const story = s => ({ id: String(s._id), by: s.by, ts: s.createdAt.getTime(), type: s.img ? 'img' : 'text', t: s.text, src: s.img });
+posts.get('/stories', async (req, res) => {
+  const list = await col('stories').find({ createdAt: { $gt: new Date(Date.now() - 864e5) } }).sort({ _id: -1 }).limit(100).toArray();
+  const users = await col('users').find({ _id: { $in: list.map(s => s.by) } }).toArray();
+  res.json({ stories: list.map(story), users: users.map(publicUser) });
+});
+posts.post('/stories', async (req, res) => {
+  const text = String(req.body?.t || '').trim().slice(0, 500), img = String(req.body?.src || '');
+  const ok = img.startsWith('https://i.ibb.co/');
+  if (!text && !ok) return res.status(400).json({ error: 'Empty story' });
+  await col('stories').insertOne({ by: req.userId, text, createdAt: new Date(), ...(ok && { img }) });
+  req.app.get('io').emit('stories:changed');
+  res.json({ ok: true });
 });
