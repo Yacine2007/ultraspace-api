@@ -1,6 +1,7 @@
 import { Server } from 'socket.io';
 import { ObjectId } from 'mongodb';
 import { col } from './db.js';
+import { aiReply } from './ai.js';
 import { verifySession, isAdmin } from './auth.js';
 import { memberConversation } from './chats.js';
 
@@ -38,6 +39,7 @@ export function attachSocket(http, origin) {
       await col('conversations').updateOne({ _id: c._id }, { $set: { updatedAt: m.createdAt, last: { text: body.slice(0, 120) || 'Photo', senderId: m.senderId } } });
       room.emit('message:new', m);
       reply({ message: m });
+      if (c.type === 'ai') aiReply(c, s.userId, io.to(`user:${s.userId}`)).catch(e => console.error(e.message));
     });
 
     on('typing', (d, c, reply, room) => room.except(`user:${s.userId}`).emit('typing', { conversationId: c._id, userId: s.userId }));

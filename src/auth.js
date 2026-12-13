@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { col } from './db.js';
+import { ensureHandle } from './handles.js';
 
 const { ACCOUNTS_API, SESSION_SECRET, ALLOWED_ORIGIN } = process.env;
 
@@ -25,13 +26,12 @@ export async function createSession(req, res) {
 
   const id = String(user.userId);
   const set = { name: String(user.name || 'User').slice(0, 80), lastSeen: new Date() };
-  if (user.handle) set.handle = String(user.handle).toLowerCase();
   if (String(user.avatarUrl || '').startsWith('https://i.ibb.co/')) set.avatar = user.avatarUrl;
   await col('users').updateOne({ _id: id }, { $set: set, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
 
   res.json({
     session: jwt.sign({}, SESSION_SECRET, { subject: id, expiresIn: '180d' }),
-    user: publicUser(await col('users').findOne({ _id: id })),
+    user: publicUser(await ensureHandle(await col('users').findOne({ _id: id }))),
   });
 }
 

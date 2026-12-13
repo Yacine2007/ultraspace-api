@@ -2,6 +2,7 @@ import express, { Router } from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import { ObjectId } from 'mongodb';
 import { col } from './db.js';
+import { validHandle, taken } from './handles.js';
 import { publicUser } from './auth.js';
 import { view, uploadImage } from './posts.js';
 
@@ -36,6 +37,11 @@ admin.post('/users/:id', async (req, res) => {
   const days = Number(req.body?.days);
   if (Number.isFinite(days) && days >= 0 && days <= 36500) set.verifiedUntil = days ? new Date(Date.now() + days * 864e5) : null;
   if (typeof req.body?.banned === 'boolean') set.banned = req.body.banned;
+  if (req.body?.handle) {
+    const h = String(req.body.handle).replace(/^@/, '').toLowerCase();
+    if (!validHandle(h) || await taken(h, req.params.id)) return res.status(400).json({ error: 'Invalid or taken username' });
+    set.handle = h;
+  }
   if (Object.keys(set).length) await col('users').updateOne({ _id: req.params.id }, { $set: set });
   res.json({ ok: true });
 });

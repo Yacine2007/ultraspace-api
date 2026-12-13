@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { ObjectId } from 'mongodb';
 import { col } from './db.js';
+import { ensureHandle, validHandle, taken } from './handles.js';
 import { publicUser, isAdmin } from './auth.js';
 
 export const router = Router();
@@ -11,7 +12,21 @@ export const memberConversation = async (id, userId) =>
     ? col('conversations').findOne({ _id: new ObjectId(id), ...(isAdmin(userId) ? { $or: [{ members: userId }, { type: 'support' }] } : { members: userId }) })
     : null;
 
-router.get('/me', async (req, res) => res.json({ ...publicUser(await col('users').findOne({ _id: req.userId })), isAdmin: isAdmin(req.userId) }));
+router.get('/me', async (req, res) => {
+  const u = await ensureHandle(await col('users').findOne({ _id: req.userId }));
+  res.json({ ...publicUser(u), handleChangedAt: u?.handleChangedAt?.getTime() || 0, verifiedUntil: u?.verifiedUntil, isAdmin: isAdmin(req.userId) });
+});
+
+router.post('/me/handle', async (req, res) => {
+  const h = String(req.body?.handle || '').trim().replace(/^@/, '').toLowerCase();
+  if (!validHandle(h)) return res.status(400).json({ error: 'Username: 4–20 letters, numbers or underscores.' });
+  const u = await col('users').findOne({ _id: req.userId });
+  const left = (u?.handleChangedAt?.getTime() || 0) + 60 * 864e5 - Date.now();
+  if (left > 0) return res.status(429).json({ error: `You can change it in ${Math.ceil(left / 864e5)} days. Urgent? Contact Support.` });
+  if (await taken(h, req.userId)) return res.status(409).json({ error: 'That username is taken.' });
+  await col('users').updateOne({ _id: req.userId }, { $set: { handle: h, handleChangedAt: new Date() } });
+  res.json({ handle: h });
+});
 
 router.get('/users/:handle', async (req, res) => {
   const u = await col('users').findOne({ handle: req.params.handle.toLowerCase() });
@@ -32,6 +47,13 @@ router.post('/conversations', async (req, res) => {
       { $setOnInsert: { type: 'support', members: [req.userId], updatedAt: new Date() } },
       { upsert: true, returnDocument: 'after' });
     return res.json({ id: s._id, type: 'support' });
+  }
+  if (req.body?.handle === 'ultraspace_ai') {
+    const a = await col('conversations').findOneAndUpdate(
+      { key: `ai:${req.userId}` },
+      { $setOnInsert: { type: 'ai', members: [req.userId], updatedAt: new Date() } },
+      { upsert: true, returnDocument: 'after' });
+    return res.json({ id: a._id, type: 'ai' });
   }
   const handle = String(req.body?.handle || '').replace(/^@/, '').toLowerCase();
   const other = await col('users').findOne({ handle });
