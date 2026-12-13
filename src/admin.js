@@ -2,60 +2,85 @@ import express, { Router } from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import { ObjectId } from 'mongodb';
 import { col } from './db.js';
-import { config } from './config.js';
+import { publicUser } from './auth.js';
+import { view, uploadImage } from './posts.js';
 
-export function adminRouter(getIo) {
-  const r = Router();
-  r.use((req, res, next) => {
-    const a = Buffer.from(String(req.headers['x-admin-key'] || '')), b = Buffer.from(process.env.ADMIN_KEY || '');
-    b.length >= 32 && a.length === b.length && timingSafeEqual(a, b) ? next() : res.status(401).json({ error: 'Wrong admin key' });
-  });
-  r.use(express.json({ limit: '8mb' }));
+export const admin = Router();
 
-  r.get('/posts', async (req, res) => res.json(await col('posts').find().sort({ _id: -1 }).limit(100).toArray()));
+// لا دخول دون المفتاح السري ADMIN_KEY
+admin.use((req, res, next) => {
+  const a = Buffer.from(String(req.headers['x-admin-key'] || '')), b = Buffer.from(process.env.ADMIN_KEY || '');
+  if (b.length >= 32 && a.length === b.length && timingSafeEqual(a, b)) return next();
+  res.status(401).json({ error: 'Bad admin key' });
+});
 
-  r.post('/posts', async (req, res) => {
-    const { text = '', author, image } = req.body || {};
-    if (!['bypro', 'ultraspace'].includes(author) || typeof text !== 'string' || (!text.trim() && !image)) return res.status(400).json({ error: 'Invalid post' });
-    let url;
-    if (typeof image === 'string' && image) {
-      const up = await fetch(`https://api.imgbb.com/1/upload?key=${config.IMGBB_API_KEY}`, { method: 'POST', body: new URLSearchParams({ image }) });
-      url = (await up.json()).data?.url;
-      if (!url) return res.status(502).json({ error: 'Image upload failed' });
-    }
-    await col('posts').insertOne({ authorId: author, text: text.trim().slice(0, 4000), image: url, likes: [], createdAt: new Date() });
-    res.json({ ok: true });
-  });
+const oid = v => (ObjectId.isValid(v) ? new ObjectId(v) : null);
 
-  r.delete('/posts/:id', async (req, res) => {
-    if (ObjectId.isValid(req.params.id)) await col('posts').deleteOne({ _id: new ObjectId(req.params.id) });
-    res.json({ ok: true });
-  });
+admin.get('/stats', async (req, res) => {
+  const day = new Date(Date.now() - 864e5);
+  const [users, active, verified, posts, messages, support] = await Promise.all([
+    col('users').countDocuments(), col('users').countDocuments({ lastSeen: { $gt: day } }),
+    col('users').countDocuments({ verifiedUntil: { $gt: new Date() } }), col('posts').countDocuments(),
+    col('messages').countDocuments(), col('conversations').countDocuments({ type: 'support', last: { $exists: true } }),
+  ]);
+  res.json({ users, active, verified, posts, messages, support });
+});
 
-  const thread = async id => ObjectId.isValid(id) && col('conversations').findOne({ _id: new ObjectId(id), members: 'support' });
+admin.get('/users', async (req, res) => {
+  const list = await col('users').find().sort({ createdAt: -1 }).limit(500).toArray();
+  res.json(list.map(u => ({ ...publicUser(u), verifiedUntil: u.verifiedUntil, banned: !!u.banned, lastSeen: u.lastSeen })));
+});
+// days: 30 للاشتراك الشهري، و0 لإزالة الشارة
+admin.post('/users/:id', async (req, res) => {
+  const set = {};
+  const days = Number(req.body?.days);
+  if (Number.isFinite(days) && days >= 0 && days <= 36500) set.verifiedUntil = days ? new Date(Date.now() + days * 864e5) : null;
+  if (typeof req.body?.banned === 'boolean') set.banned = req.body.banned;
+  if (Object.keys(set).length) await col('users').updateOne({ _id: req.params.id }, { $set: set });
+  res.json({ ok: true });
+});
 
-  r.get('/support', async (req, res) => {
-    const list = await col('conversations').find({ members: 'support', last: { $exists: true } }).sort({ updatedAt: -1 }).limit(100).toArray();
-    const users = await col('users').find({ _id: { $in: list.flatMap(c => c.members) } }).toArray();
-    res.json(list.map(c => ({ id: c._id, last: c.last, user: users.find(u => c.members.includes(u._id)) })));
-  });
+admin.get('/posts', async (req, res) => res.json((await col('posts').find().sort({ _id: -1 }).limit(100).toArray()).map(p => view(p))));
+admin.post('/posts', async (req, res) => {
+  const text = String(req.body?.text || '').trim().slice(0, 3000);
+  const img = String(req.body?.img || '');
+  if (!text && !img) return res.status(400).json({ error: 'Empty post' });
+  await col('posts').insertOne({ by: req.body?.by === 'bypro' ? 'bypro' : 'ultraspace', text, likes: [], createdAt: new Date(), ...(img.startsWith('https://i.ibb.co/') && { img }) });
+  res.json({ ok: true });
+});
+admin.delete('/posts/:id', async (req, res) => {
+  if (oid(req.params.id)) await col('posts').deleteOne({ _id: oid(req.params.id) });
+  res.json({ ok: true });
+});
+admin.post('/upload', express.raw({ type: 'image/*', limit: '8mb' }), async (req, res) => {
+  const url = await uploadImage(req.body);
+  url ? res.json({ url }) : res.status(502).json({ error: 'Upload failed' });
+});
 
-  r.get('/support/:id', async (req, res) => {
-    const c = await thread(req.params.id);
-    if (!c) return res.status(404).json({ error: 'Not found' });
-    await col('messages').updateMany({ conversationId: c._id, senderId: { $ne: 'support' } }, { $addToSet: { seenBy: 'support' } });
-    getIo().to(c.members.map(m => `user:${m}`)).emit('seen', { conversationId: c._id });
-    res.json((await col('messages').find({ conversationId: c._id }).sort({ _id: -1 }).limit(100).toArray()).reverse());
-  });
+admin.get('/support', async (req, res) => {
+  const list = await col('conversations').find({ type: 'support', last: { $exists: true } }).sort({ updatedAt: -1 }).limit(200).toArray();
+  const users = await col('users').find({ _id: { $in: list.map(c => c.members[0]) } }).toArray();
+  const out = list.map(c => ({ id: c._id, user: publicUser(users.find(u => u._id === c.members[0])), last: c.last }));
+  res.json(out.sort((a, b) => !!b.user?.verified - !!a.user?.verified)); // أولوية الموثقين
+});
+const support = id => oid(id) && col('conversations').findOne({ _id: oid(id), type: 'support' });
+admin.get('/support/:id', async (req, res) => {
+  const c = await support(req.params.id);
+  if (!c) return res.status(404).json({ error: 'Not found' });
+  res.json((await col('messages').find({ conversationId: c._id }).sort({ _id: -1 }).limit(100).toArray()).reverse());
+});
+admin.post('/support/:id', async (req, res) => {
+  const c = await support(req.params.id), text = String(req.body?.text || '').trim().slice(0, 4000);
+  if (!c || !text) return res.status(400).json({ error: 'Nothing to send' });
+  const m = { _id: new ObjectId(), conversationId: c._id, senderId: 'support', type: 'text', text, reactions: {}, seenBy: [], createdAt: new Date() };
+  await col('messages').insertOne(m);
+  await col('conversations').updateOne({ _id: c._id }, { $set: { updatedAt: m.createdAt, last: { text: text.slice(0, 120), senderId: 'support' } } });
+  req.app.get('io').to(c.members.map(x => `user:${x}`)).emit('message:new', m);
+  res.json({ ok: true });
+});
 
-  r.post('/support/:id', async (req, res) => {
-    const c = await thread(req.params.id), text = String(req.body?.text || '').trim().slice(0, 4000);
-    if (!c || !text) return res.status(400).json({ error: 'Invalid reply' });
-    const m = { _id: new ObjectId(), conversationId: c._id, senderId: 'support', type: 'text', text, reactions: {}, seenBy: [], createdAt: new Date() };
-    await col('messages').insertOne(m);
-    await col('conversations').updateOne({ _id: c._id }, { $set: { updatedAt: m.createdAt, last: { text: text.slice(0, 120), senderId: 'support' } } });
-    getIo().to(c.members.map(x => `user:${x}`)).emit('message:new', m);
-    res.json({ ok: true });
-  });
-  return r;
-}
+admin.get('/ai', async (req, res) => res.json((await col('settings').findOne({ _id: 'ai' })) || { instructions: '' }));
+admin.post('/ai', async (req, res) => {
+  await col('settings').updateOne({ _id: 'ai' }, { $set: { instructions: String(req.body?.instructions || '').slice(0, 8000) } }, { upsert: true });
+  res.json({ ok: true });
+});

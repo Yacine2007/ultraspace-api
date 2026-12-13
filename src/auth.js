@@ -1,9 +1,13 @@
 import jwt from 'jsonwebtoken';
+import { timingSafeEqual, createHash } from 'node:crypto';
 import { col } from './db.js';
 
 const { ACCOUNTS_API, SESSION_SECRET, ALLOWED_ORIGIN } = process.env;
 
-export const publicUser = u => u && ({ id: u._id, handle: u.handle, name: u.name, avatar: u.avatar });
+const PANEL = ':panel'; // لوحة التحكم المحلية
+const hash = v => createHash('sha256').update(v).digest();
+export const isAdmin = id => id === PANEL || (process.env.ADMIN_IDS || '').split(',').map(x => x.trim()).includes(id);
+export const publicUser = u => u && ({ id: u._id, handle: u.handle, name: u.name, avatar: u.avatar, verified: u.verifiedUntil > new Date() });
 export const verifySession = token => jwt.verify(token, SESSION_SECRET, { algorithms: ['HS256'] }).sub;
 
 // يتحقق من رمز B.Y PRO لدى خادم الحسابات ثم يصدر جلسة UltraSpace
@@ -35,6 +39,8 @@ export async function createSession(req, res) {
 }
 
 export function requireAuth(req, res, next) {
+  const key = req.headers['x-admin-key'], real = process.env.ADMIN_KEY;
+  if (real?.length >= 32 && typeof key === 'string' && timingSafeEqual(hash(key), hash(real))) { req.userId = PANEL; return next(); }
   try { req.userId = verifySession(req.headers.authorization?.replace(/^Bearer /, '')); next(); }
   catch { res.status(401).json({ error: 'Login required' }); }
 }

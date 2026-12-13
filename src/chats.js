@@ -1,17 +1,17 @@
 import { Router } from 'express';
 import { ObjectId } from 'mongodb';
 import { col } from './db.js';
-import { publicUser } from './auth.js';
+import { publicUser, isAdmin } from './auth.js';
 
 export const router = Router();
 
 // المحادثة تُعاد فقط إذا كان المستخدم عضواً فيها
 export const memberConversation = async (id, userId) =>
   typeof id === 'string' && ObjectId.isValid(id)
-    ? col('conversations').findOne({ _id: new ObjectId(id), members: userId })
+    ? col('conversations').findOne({ _id: new ObjectId(id), ...(isAdmin(userId) ? { $or: [{ members: userId }, { type: 'support' }] } : { members: userId }) })
     : null;
 
-router.get('/me', async (req, res) => res.json(publicUser(await col('users').findOne({ _id: req.userId }))));
+router.get('/me', async (req, res) => res.json({ ...publicUser(await col('users').findOne({ _id: req.userId })), isAdmin: isAdmin(req.userId) }));
 
 router.get('/users/:handle', async (req, res) => {
   const u = await col('users').findOne({ handle: req.params.handle.toLowerCase() });
@@ -37,6 +37,13 @@ router.get('/conversations', async (req, res) => {
 });
 
 router.post('/conversations', async (req, res) => {
+  if (req.body?.handle === 'support') {
+    const s = await col('conversations').findOneAndUpdate(
+      { key: `support:${req.userId}` },
+      { $setOnInsert: { type: 'support', members: [req.userId], updatedAt: new Date() } },
+      { upsert: true, returnDocument: 'after' });
+    return res.json({ id: s._id, type: 'support' });
+  }
   const handle = String(req.body?.handle || '').replace(/^@/, '').toLowerCase();
   const other = handle === 'support' ? { _id: 'support', handle, name: 'Support' } : await col('users').findOne({ handle });
   if (!other || other._id === req.userId) return res.status(404).json({ error: 'User not found' });
