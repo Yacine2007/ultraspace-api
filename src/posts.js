@@ -1,3 +1,4 @@
+import { push } from './push.js';
 import { publicUser } from './auth.js';
 import express, { Router } from 'express';
 import { ObjectId } from 'mongodb';
@@ -44,5 +45,6 @@ posts.post('/stories', async (req, res) => {
   if (!text && !ok) return res.status(400).json({ error: 'Empty story' });
   await col('stories').insertOne({ by: req.userId, text, createdAt: new Date(), ...(ok && { img }) });
   req.app.get('io').emit('stories:changed');
+  push(null, 'UltraSpace', 'New story');
   res.json({ ok: true });
 });

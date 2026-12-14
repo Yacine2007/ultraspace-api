@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { ObjectId } from 'mongodb';
 import { col } from './db.js';
+import { vapid } from './push.js';
 import { ensureHandle, validHandle, taken } from './handles.js';
 import { publicUser, isAdmin } from './auth.js';
 
@@ -15,6 +16,18 @@ export const memberConversation = async (id, userId) =>
 router.get('/me', async (req, res) => {
   const u = await ensureHandle(await col('users').findOne({ _id: req.userId }));
   res.json({ ...publicUser(u), handleChangedAt: u?.handleChangedAt?.getTime() || 0, verifiedUntil: u?.verifiedUntil, isAdmin: isAdmin(req.userId) });
+});
+
+router.get('/push/key', async (req, res) => res.json({ key: (await vapid()).publicKey }));
+router.post('/push/subscribe', async (req, res) => {
+  const sub = req.body?.sub;
+  if (!String(sub?.endpoint || '').startsWith('https://') || !sub.keys) return res.status(400).json({ error: 'Bad subscription' });
+  await col('subs').updateOne({ _id: sub.endpoint }, { $set: { userId: req.userId, sub } }, { upsert: true });
+  res.json({ ok: true });
+});
+router.post('/push/unsubscribe', async (req, res) => {
+  await col('subs').deleteOne({ _id: String(req.body?.endpoint), userId: req.userId });
+  res.json({ ok: true });
 });
 
 router.post('/me/handle', async (req, res) => {

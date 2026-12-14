@@ -1,6 +1,7 @@
 import { Server } from 'socket.io';
 import { ObjectId } from 'mongodb';
 import { col } from './db.js';
+import { push } from './push.js';
 import { aiReply } from './ai.js';
 import { verifySession, isAdmin } from './auth.js';
 import { memberConversation } from './chats.js';
@@ -29,16 +30,18 @@ export function attachSocket(http, origin) {
       } catch (e) { console.error(e); reply({ error: 'Server error' }); }
     });
 
-    on('message:send', async ({ text, image, re, asSupport }, c, reply, room) => {
+    on('message:send', async ({ text, image, re, asSupport, fwd }, c, reply, room) => {
       if (await col('users').findOne({ _id: s.userId, banned: true })) return reply({ error: 'Your account is suspended' });
       const body = typeof text === 'string' ? text.trim().slice(0, 4000) : '';
       const img = typeof image === 'string' && image.startsWith('https://i.ibb.co/') ? image : null;
       if (!body && !img) return reply({ error: 'Empty message' });
-      const m = { _id: new ObjectId(), conversationId: c._id, senderId: c.type === 'support' && asSupport && isAdmin(s.userId) ? 'support' : s.userId, type: img ? 'img' : 'text', text: body, ...(img && { image: img }), ...(typeof re === 'string' && { re: re.slice(0, 30) }), reactions: {}, seenBy: [], createdAt: new Date() };
+      const m = { _id: new ObjectId(), conversationId: c._id, senderId: c.type === 'support' && asSupport && isAdmin(s.userId) ? 'support' : s.userId, type: img ? 'img' : 'text', text: body, ...(img && { image: img }), ...(fwd === true && { fwd }), ...(typeof re === 'string' && { re: re.slice(0, 30) }), reactions: {}, seenBy: [], createdAt: new Date() };
       await col('messages').insertOne(m);
       await col('conversations').updateOne({ _id: c._id }, { $set: { updatedAt: m.createdAt, last: { text: body.slice(0, 120) || 'Photo', senderId: m.senderId } } });
       room.emit('message:new', m);
       reply({ message: m });
+      const from = m.senderId === 'support' ? { name: 'Support' } : await col('users').findOne({ _id: s.userId });
+      push(c.members.filter(x => x !== m.senderId), from?.name || 'UltraSpace', body || '📷 Photo');
       if (c.type === 'ai') aiReply(c, s.userId, io.to(`user:${s.userId}`)).catch(e => console.error(e.message));
     });
 
@@ -55,14 +58,20 @@ export function attachSocket(http, origin) {
       if (r.deletedCount) room.emit('deleted', { conversationId: c._id, messageId });
     });
 
-    on('react', async ({ messageId }, c, reply, room) => {
-      if (typeof messageId !== 'string' || !ObjectId.isValid(messageId)) return reply({ error: 'Not found' });
+    on('react', async ({ messageId, r }, c, reply, room) => {
+      if (typeof messageId !== 'string' || !ObjectId.isValid(messageId) || typeof r !== 'string' || !r || r.length > 24) return reply({ error: 'Not found' });
       const q = { _id: new ObjectId(messageId), conversationId: c._id }, field = `reactions.${s.userId}`;
       const m = await col('messages').findOne(q);
       if (!m) return reply({ error: 'Not found' });
-      const liked = !m.reactions?.[s.userId];
-      await col('messages').updateOne(q, liked ? { $set: { [field]: 'heart' } } : { $unset: { [field]: '' } });
-      room.emit('react', { conversationId: c._id, messageId, userId: s.userId, liked });
+      const off = m.reactions?.[s.userId] === r;
+      await col('messages').updateOne(q, off ? { $unset: { [field]: '' } } : { $set: { [field]: r } });
+      const reactions = { ...m.reactions, [s.userId]: r };
+      if (off) delete reactions[s.userId];
+      room.emit('react', { conversationId: c._id, messageId, reactions });
+      if (!off && m.senderId !== s.userId) {
+        const u = await col('users').findOne({ _id: s.userId });
+        push([m.senderId], u?.name || 'UltraSpace', `Reacted to your message`);
+      }
     });
   });
   return io;

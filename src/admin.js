@@ -2,6 +2,7 @@ import express, { Router } from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import { ObjectId } from 'mongodb';
 import { col } from './db.js';
+import { push } from './push.js';
 import { validHandle, taken } from './handles.js';
 import { publicUser } from './auth.js';
 import { view, uploadImage } from './posts.js';
@@ -52,6 +53,7 @@ admin.post('/posts', async (req, res) => {
   const img = String(req.body?.img || '');
   if (!text && !img) return res.status(400).json({ error: 'Empty post' });
   await col('posts').insertOne({ by: req.body?.by === 'bypro' ? 'bypro' : 'ultraspace', text, likes: [], createdAt: new Date(), ...(img.startsWith('https://i.ibb.co/') && { img }) });
+  push(null, req.body?.by === 'bypro' ? 'B.Y PRO' : 'UltraSpace', text || 'New post');
   req.app.get('io').emit('posts:changed');
   res.json({ ok: true });
 });
@@ -84,6 +86,7 @@ admin.post('/support/:id', async (req, res) => {
   await col('messages').insertOne(m);
   await col('conversations').updateOne({ _id: c._id }, { $set: { updatedAt: m.createdAt, last: { text: text.slice(0, 120), senderId: 'support' } } });
   req.app.get('io').to(c.members.map(x => `user:${x}`)).emit('message:new', m);
+  push(c.members, 'Support', text);
   res.json({ ok: true });
 });
 
