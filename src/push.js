@@ -15,8 +15,8 @@ export async function push(ids, title, body) {
   try {
     await vapid();
     const subs = await col('subs').find(ids ? { userId: { $in: ids } } : {}).limit(2000).toArray();
-    const payload = JSON.stringify({ title, body: String(body || '').slice(0, 120) });
-    await Promise.allSettled(subs.map(s => webpush.sendNotification(s.sub, payload, { TTL: 86400 }).catch(e => {
+    const payload = JSON.stringify({ title, body: String(body || '').slice(0, 120), icon: 'https://ultraspace-sm.vercel.app/logo.png' });
+    await Promise.allSettled(subs.map(s => webpush.sendNotification(s.sub, payload, { TTL: 86400, urgency: 'high' }).catch(e => {
       if (e.statusCode === 404 || e.statusCode === 410) return col('subs').deleteOne({ _id: s._id });
     })));
   } catch (e) { console.error('push', e.message); }

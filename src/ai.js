@@ -6,7 +6,7 @@ const MODEL = 'openrouter/free';
 const PROMPT = 'You are UltraSpace AI, the chat assistant inside UltraSpace, the social platform by B.Y PRO. Reply in the language of the user, clearly and briefly. Never claim to be a human.';
 const busy = new Set();
 
-export async function aiReply(c, userId, room) {
+export async function aiReply(c, userId, room, caller) {
   if (busy.has(userId)) return;
   busy.add(userId);
   const typing = setInterval(() => room.emit('typing', { conversationId: c._id, userId: 'ai' }), 2000);
@@ -28,7 +28,7 @@ export async function aiReply(c, userId, room) {
     text = r.ok ? (await r.json()).choices?.[0]?.message?.content?.trim() : null;
   } catch (e) { console.error('openrouter', e.message); }
   finally { clearInterval(typing); busy.delete(userId); }
-  const m = { _id: new ObjectId(), conversationId: c._id, senderId: 'ai', type: 'text', text: (text || 'UltraSpace AI is busy right now. Please try again later.').slice(0, 4000), reactions: {}, seenBy: [], createdAt: new Date() };
+  const m = { _id: new ObjectId(), conversationId: c._id, senderId: 'ai', type: 'text', text: ((caller ? `@${caller} ` : '') + (text || 'UltraSpace AI is busy right now. Please try again later.')).slice(0, 4000), reactions: {}, seenBy: [], createdAt: new Date() };
   await col('messages').insertOne(m);
   await col('conversations').updateOne({ _id: c._id }, { $set: { updatedAt: m.createdAt, last: { text: m.text.slice(0, 120), senderId: 'ai' } } });
   room.emit('message:new', m);

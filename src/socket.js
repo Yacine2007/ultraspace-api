@@ -41,8 +41,9 @@ export function attachSocket(http, origin) {
       room.emit('message:new', m);
       reply({ message: m });
       const from = m.senderId === 'support' ? { name: 'Support' } : await col('users').findOne({ _id: s.userId });
-      push(c.members.filter(x => x !== m.senderId), from?.name || 'UltraSpace', body || '📷 Photo');
+      push(c.members.filter(x => x !== m.senderId), c.type === 'group' ? c.name : from?.name || 'UltraSpace', (c.type === 'group' ? `${from?.name}: ` : '') + (body || '📷 Photo'));
       if (c.type === 'ai') aiReply(c, s.userId, io.to(`user:${s.userId}`)).catch(e => console.error(e.message));
+      if (c.type === 'group' && /(^|\s)@(ai|ultraspace_ai)(?![a-z0-9_])/i.test(body)) aiReply(c, s.userId, room, from?.name).catch(e => console.error(e.message));
     });
 
     on('typing', (d, c, reply, room) => room.except(`user:${s.userId}`).emit('typing', { conversationId: c._id, userId: s.userId }));

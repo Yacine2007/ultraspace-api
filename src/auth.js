@@ -25,8 +25,9 @@ export async function createSession(req, res) {
   if (!user?.userId) return res.status(502).json({ error: 'Unexpected accounts response' });
 
   const id = String(user.userId);
-  const set = { name: String(user.name || 'User').slice(0, 80), lastSeen: new Date() };
-  if (String(user.avatarUrl || '').startsWith('https://i.ibb.co/')) set.avatar = user.avatarUrl;
+  const old = await col('users').findOne({ _id: id });
+  const set = { lastSeen: new Date(), ...(!old?.customName && { name: String(user.name || 'User').slice(0, 80) }) };
+  if (!old?.customAvatar && String(user.avatarUrl || '').startsWith('https://i.ibb.co/')) set.avatar = user.avatarUrl;
   await col('users').updateOne({ _id: id }, { $set: set, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
 
   res.json({
